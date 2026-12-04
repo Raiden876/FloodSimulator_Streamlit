@@ -1,0 +1,37 @@
+[global]
+# Keep WebSocket messages self-contained. Frequent reruns can otherwise refer to
+# entries already evicted from the browser's ForwardMsg cache.
+minCachedMessageSize = 201000000
+
+[theme]
+baseRadius = "0.375rem"
+buttonRadius = "0.375rem"
+showWidgetBorder = true
+showSidebarBorder = true
+font = "sans serif"
+
+[theme.light]
+primaryColor = "#12645F"
+backgroundColor = "#F6F8FA"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#182D38"
+linkColor = "#12645F"
+borderColor = "#D9E3E8"
+dataframeHeaderBackgroundColor = "#EEF3F6"
+
+[theme.light.sidebar]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F6F8FA"
+
+[theme.dark]
+primaryColor = "#64C7BB"
+backgroundColor = "#101A22"
+secondaryBackgroundColor = "#1B2934"
+textColor = "#E5EDF3"
+linkColor = "#80D8CC"
+borderColor = "#344957"
+dataframeHeaderBackgroundColor = "#223340"
+
+[theme.dark.sidebar]
+backgroundColor = "#16232D"
+secondaryBackgroundColor = "#1D2E3A"

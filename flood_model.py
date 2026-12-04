@@ -13,6 +13,7 @@ DISPLAY_DEPTH_THRESHOLD_M = 0.05
 EXPOSURE_DEPTH_THRESHOLD_M = 0.10
 EXPOSURE_SENSITIVITY_THRESHOLDS_M = (0.05, 0.10, 0.30, 0.50)
 UNMODELED_EXPOSURE_LABEL = "Outside model coverage"
+PAVED_CURVE_NUMBER = 98.0
 
 # Ordered A/B/C/D. Good woods, fair brush, good pasture, straight-row crops
 # in good condition, and newly graded bare soil respectively (TR-55 2-2).
@@ -142,12 +143,8 @@ def hsg_from_properties(ksat_0_50_um_s, ksat_0_100_um_s,
     return np.where(valid, groups, np.nan)
 
 
-def curve_numbers(land_cover, hsg, impervious_fraction=None, built_up_fraction=0.65):
-    """CN from aligned WorldCover codes and numeric HSG 1..4.
-
-    An explicit impervious raster mixes pervious CN with paved CN=98 in every
-    terrestrial cell. Otherwise only built-up cells use built_up_fraction.
-    """
+def runoff_surface_parameters(land_cover, hsg, impervious_fraction=None, built_up_fraction=0.65):
+    """Return the unpaved curve number and paved share of each model cell."""
     cover, groups = np.broadcast_arrays(np.asarray(land_cover), np.asarray(hsg, dtype=float))
     if np.any(~np.isin(cover, list(CN_BY_LAND_COVER))):
         raise ValueError("Land-cover values must be supported ESA WorldCover codes")
@@ -163,9 +160,14 @@ def curve_numbers(land_cover, hsg, impervious_fraction=None, built_up_fraction=0
                 else np.broadcast_to(np.asarray(impervious_fraction, dtype=float), cover.shape))
     if np.any(~np.isfinite(fraction)) or np.any((fraction < 0) | (fraction > 1)):
         raise ValueError("Impervious fractions must be finite and in [0, 1]")
-    terrestrial = ~np.isin(cover, [70, 80, 90, 95])
-    cn[terrestrial] = (cn * (1. - fraction) + 98. * fraction)[terrestrial]
-    return cn
+    fraction = np.where(np.isin(cover, [70, 80, 90, 95]), 0., fraction)
+    return cn, fraction
+
+
+def curve_numbers(land_cover, hsg, impervious_fraction=None, built_up_fraction=0.65):
+    """Return the legacy composite CN for callers that use a single loss curve."""
+    cn, fraction = runoff_surface_parameters(land_cover, hsg, impervious_fraction, built_up_fraction)
+    return cn * (1. - fraction) + PAVED_CURVE_NUMBER * fraction
 
 
 @dataclass(frozen=True)
@@ -227,14 +229,45 @@ def make_rainfall_event(total_mm, duration_h, pattern="Uniform", interval_h=0.5)
     return RainfallEvent(tuple(total * weights / weights.sum()), tuple(times))
 
 
-def incremental_runoff_mm(event, cn):
+def _runoff_loss_parameters(cn, paved_fraction):
     cn = validate_cn(cn)
-    cumulative = np.cumsum(event.rain_mm)
-    excess = scs_runoff_mm(cumulative.reshape((-1,) + (1,) * cn.ndim), cn)
+    paved = _finite_nonnegative(paved_fraction, "paved_fraction")
+    if np.any(paved > 1):
+        raise ValueError("paved_fraction must be in [0, 1]")
+    cn, paved = np.broadcast_arrays(cn, paved)
+    return 25400. / cn - 254., paved
+
+
+def _surface_runoff_mm(rain, retention, paved):
+    """Area-weight the two nonlinear runoff responses after evaluating losses."""
+    potential_excess = np.maximum(rain - .2 * retention, 0.)
+    denominator = potential_excess + retention
+    runoff = np.zeros_like(denominator)
+    np.divide(potential_excess ** 2, denominator, out=runoff, where=denominator > 0)
+    if np.any(paved):
+        runoff *= 1. - paved
+        runoff += paved * scs_runoff_mm(rain, PAVED_CURVE_NUMBER)
+    return runoff
+
+
+def iter_incremental_runoff_mm(event, cn, paved_fraction=0.):
+    """Yield interval excess with memory proportional to the spatial grid."""
+    retention, paved = _runoff_loss_parameters(cn, paved_fraction)
+    previous = np.zeros_like(retention)
+    for rain in np.cumsum(event.rain_mm):
+        current = _surface_runoff_mm(rain, retention, paved)
+        yield np.maximum(current - previous, 0.)
+        previous = current
+
+
+def incremental_runoff_mm(event, cn, paved_fraction=0.):
+    retention, paved = _runoff_loss_parameters(cn, paved_fraction)
+    cumulative = np.cumsum(event.rain_mm).reshape((-1,) + (1,) * retention.ndim)
+    excess = _surface_runoff_mm(cumulative, retention, paved)
     return np.maximum(np.diff(excess, axis=0, prepend=np.zeros_like(excess[:1])), 0.)
 
 
-def route_runoff(event, cn, routing_time_h=1.0, recession_h=None):
+def route_runoff(event, cn, routing_time_h=1.0, recession_h=None, *, paved_fraction=0.):
     """Exact linear-reservoir balance for piecewise-constant excess inflow.
 
     S = I*k + (S0-I*k)*exp(-dt/k). Interval outflow volume equals input plus
@@ -247,7 +280,7 @@ def route_runoff(event, cn, routing_time_h=1.0, recession_h=None):
     recession = 6. * lag if recession_h is None else float(recession_h)
     if not np.isfinite(recession) or recession < 0 or recession > 168:
         raise ValueError("recession_h must be in [0, 168]")
-    increments = incremental_runoff_mm(event, cn)
+    increments = incremental_runoff_mm(event, cn, paved_fraction)
     shape = increments.shape[1:]
     times = list(event.interval_h)
     rain = list(event.rain_mm)

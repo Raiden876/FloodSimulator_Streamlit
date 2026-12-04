@@ -1,0 +1,132 @@
+.stMainBlockContainer {
+    max-width: 1500px;
+    padding-top: 2.8rem;
+}
+
+.flood-brand,
+.flood-page-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-block: 0.4rem 0.25rem;
+    overflow: visible;
+}
+
+.flood-brand {
+    padding-bottom: 1.125rem;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.flood-brand h2,
+.flood-page-heading h1 {
+    margin: 0;
+    padding: 0;
+    font-family: inherit;
+    font-weight: 680;
+    line-height: 1.28;
+    overflow: visible;
+    text-box-trim: none;
+}
+
+.flood-brand h2 {
+    font-size: 1.25rem;
+    letter-spacing: -0.025em;
+}
+
+.flood-page-heading h1 {
+    font-size: clamp(1.9rem, 3vw, 2.65rem);
+    letter-spacing: -0.035em;
+}
+
+.flood-brand p,
+.flood-page-heading p {
+    margin: 0;
+    color: color-mix(in srgb, currentColor 78%, transparent);
+    font-size: 0.88rem;
+    line-height: 1.45;
+}
+
+.st-key-scenario_inputs h3 {
+    padding-block: 0;
+    font-size: 1rem;
+}
+
+.st-key-map_workspace {
+    container: flood-workspace / inline-size;
+}
+
+.st-key-map_panel,
+.st-key-result_summary {
+    background: color-mix(in srgb, currentColor 3%, transparent);
+}
+
+.st-key-map_panel h3,
+.st-key-result_summary h3 {
+    padding-block: 0;
+    font-size: 1.125rem;
+    font-weight: 650;
+    letter-spacing: -0.016em;
+}
+
+.st-key-result_metrics [data-testid="stMetric"] {
+    padding-block: 0.52rem;
+}
+
+.st-key-result_metrics [data-testid="stElementContainer"] + [data-testid="stElementContainer"] {
+    border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.st-key-result_summary [data-testid="stMetricLabel"] p {
+    font-size: 0.82rem;
+    font-weight: 570;
+}
+
+.st-key-result_summary [data-testid="stMetricValue"] {
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(1.45rem, 2.1vw, 1.95rem);
+    font-weight: 660;
+    letter-spacing: -0.032em;
+}
+
+.st-key-model_note {
+    border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+    padding-top: 0.65rem;
+}
+
+.st-key-model_note strong {
+    font-size: 0.8rem;
+    font-weight: 650;
+}
+
+.st-key-map_panel iframe {
+    display: block;
+    border-radius: 0.25rem;
+}
+
+@container flood-workspace (max-width: 820px) {
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-result_summary) {
+        flex-direction: column;
+    }
+
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-result_summary) > [data-testid="stColumn"] {
+        flex: 1 1 auto;
+        min-width: 0;
+        width: 100%;
+    }
+
+    .st-key-result_metrics {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.3rem 1rem;
+    }
+
+    .st-key-result_metrics [data-testid="stElementContainer"] + [data-testid="stElementContainer"] {
+        border-top: 0;
+    }
+}
+
+@media (max-width: 640px) {
+    .stMainBlockContainer {
+        padding-top: 2.15rem;
+    }
+}

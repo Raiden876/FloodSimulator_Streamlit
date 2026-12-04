@@ -6,14 +6,16 @@ __pycache__/
 venv/
 env/
 ENV/
+.pytest_cache/
 
 # Local secrets and Streamlit cache
 .env
 .env.*
-!.env.example
 .streamlit/secrets.toml
 /cache/
 /catboost_info/
+/dpwh_local_data/
+/data/local/
 
 # Research notebooks and training outputs are not part of the Streamlit app
 /*.ipynb
@@ -21,6 +23,26 @@ ENV/
 /*.csv
 *.pt
 *.pth
+/%SystemDrive%/
+/demos/
+/reports/
+/B1_RUN_GUIDE.md
+/QC_FLOOD_METHODOLOGY.md
+/RESEARCH_SETUP.md
+/b1_nationwide_pipeline.py
+/dpwh_local_station_probe.py
+/inundation_model.py
+/scrape.py
+/requirements-b1.txt
+/requirements-research.txt
+/scripts/build_b1_notebook.py
+/scripts/check_research_services.py
+/scripts/train_inundation.py
+/tests/test_b1_pipeline.py
+/tests/test_inundation_model.py
+/tests/test_scs_notebook.py
+/ai-weather-poc-*.json
+/data/hydrology/inputs.json
 
 # Exclude local GIS data by default
 *.zip
@@ -63,6 +85,7 @@ ENV/
 
 # Compact terrain and downloaded hydrology subsets used by the upgraded app
 !/qc_dem_srtm.tif
+!/qc_noah_100yr_clipped.geojson
 !/data/hydrology/worldcover.tif
 !/data/hydrology/hsg.tif
 
@@ -71,4 +94,5 @@ ENV/
 !/data/hydrology/
 !/data/hydrology/sites/
 !/data/hydrology/sites/*/
-!/data/hydrology/sites/*/*.tif
+!/data/hydrology/sites/*/worldcover.tif
+!/data/hydrology/sites/*/hsg.tif

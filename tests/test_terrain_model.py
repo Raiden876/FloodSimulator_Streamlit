@@ -12,12 +12,14 @@ from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from flood_model import RainfallEvent, make_rainfall_event
+from flood_model import RainfallEvent, make_rainfall_event, scs_runoff_mm
 import simulator
 from terrain_model import (RasterGrid, PhysicalInputs, build_flow_network, simulate_terrain,
-                           read_aligned_raster, load_physical_grid, enrich_runoff_inputs,
+                           read_aligned_raster, load_dem_grid, load_physical_grid, enrich_runoff_inputs,
                            runoff_grid_for_geometries, terrain_to_polygons, TerrainResult,
-                           terrain_depth_on_grid, depth_geotiff_bytes)
+                           terrain_depth_on_grid, depth_geotiff_bytes,
+                           depression_depth_geotiff_bytes, land_cover_roughness_grid,
+                           is_git_lfs_pointer)
 
 
 def write_raster(path, values, grid, nodata=-9999.):
@@ -77,6 +79,30 @@ class TerrainTests(unittest.TestCase):
         self.assertLess(result.hydrograph.balance_error_m3.abs().max(), 1e-6)
         self.assertTrue((result.max_depth_m >= 0).all())
 
+    def test_terrain_runoff_volume_uses_paved_area_and_valid_dem_cells(self):
+        dem = self.dem.copy()
+        dem[0, 0] = np.nan
+        event = make_rainfall_event(100., 1.)
+        modeled_area = np.count_nonzero(np.isfinite(dem)) * self.grid.cell_area_m2
+        expected_runoff = (.5 * scs_runoff_mm(100., 80.) + .5 * scs_runoff_mm(100., 98.))
+        result = simulate_terrain(dem, self.grid, 80., event, 40., recession_h=0.,
+                                  routing_method="diffusion_wave", paved_fraction=.5)
+        diagnostics = result.diagnostics
+        self.assertAlmostEqual(diagnostics["generated_runoff_m3"], expected_runoff * modeled_area / 1000.)
+        self.assertAlmostEqual(diagnostics["rainfall_volume_m3"], .1 * modeled_area)
+        self.assertAlmostEqual(diagnostics["runoff_coefficient"], expected_runoff / 100.)
+        self.assertAlmostEqual(diagnostics["balance_error_m3"], 0., places=7)
+        self.assertTrue(np.isnan(result.depth_frames_m[0, 0, 0]))
+
+    def test_diffusion_wave_counts_exterior_outlets_and_closes_enclosed_nodata(self):
+        dem = np.zeros(self.grid.shape)
+        dem[2, 3] = np.nan
+        result = simulate_terrain(dem, self.grid, 100., make_rainfall_event(100., 1.),
+                                  recession_h=0., routing_method="diffusion_wave")
+        self.assertEqual(result.diagnostics["enclosed_nodata_cells"], 1)
+        self.assertEqual(result.diagnostics["open_outlet_cells"], 2 * (5 + 7) - 4)
+        self.assertAlmostEqual(result.max_depth_m[2, 2], result.max_depth_m[2, 4])
+
     def test_timing_changes_terrain_peak_with_same_runoff_volume(self):
         uniform = RainfallEvent((25.,) * 6, (1.,) * 6)
         burst = RainfallEvent((0., 0., 0., 150., 0., 0.), (1.,) * 6)
@@ -99,6 +125,94 @@ class TerrainTests(unittest.TestCase):
         self.assertAlmostEqual(result.network.filled_dem_m[2, 3], 10.)
         self.assertLess(abs(result.diagnostics["balance_error_m3"]), 1e-6)
 
+    def test_diffusion_wave_spreads_laterally_and_conserves_volume(self):
+        dem = np.zeros((7, 7), dtype=float)
+        cn = np.full(dem.shape, 30.)
+        cn[3, 3] = 100.
+        result = simulate_terrain(
+            dem, RasterGrid(dem.shape, self.grid.transform), cn,
+            make_rainfall_event(150., 1.), 40., drainage_mm_h=2., recession_h=1.,
+            routing_method="diffusion_wave", roughness_n=.06,
+            snapshot_interval_h=.25, max_step_s=60.,
+        )
+        around_source = [result.max_depth_m[2, 3], result.max_depth_m[4, 3],
+                         result.max_depth_m[3, 2], result.max_depth_m[3, 4]]
+        self.assertGreaterEqual(np.count_nonzero(np.asarray(around_source) > 0.), 2)
+        self.assertAlmostEqual(
+            result.diagnostics["generated_runoff_m3"],
+            result.diagnostics["boundary_outflow_m3"] + result.diagnostics["drained_volume_m3"]
+            + result.diagnostics["end_storage_m3"], places=6,
+        )
+        self.assertGreater(result.diagnostics["drained_volume_m3"], 0.)
+        self.assertGreater(result.diagnostics["boundary_outflow_m3"], 0.)
+        self.assertGreater(result.diagnostics["numerical_step_min_s"], 0.)
+        self.assertLessEqual(result.diagnostics["numerical_step_max_s"], 60.)
+        self.assertTrue(np.all(result.max_depth_m[np.isfinite(result.max_depth_m)] >= 0.))
+        self.assertEqual(result.diagnostics["routing_method"], "diffusion_wave")
+        self.assertEqual(result.depth_frames_m.dtype, np.float32)
+        self.assertLessEqual(len(result.frame_times_h), 48)
+        self.assertEqual(result.frame_times_h[0], 0.)
+        self.assertGreater(result.frame_times_h[-1], 1.)
+        self.assertTrue(np.all(np.diff(result.frame_times_h) > 0.))
+
+    def test_depth_duration_and_arrival_use_solver_steps(self):
+        dem = np.full((3, 3), 10.)
+        dem[1, 1] = 0.
+        cn = np.full(dem.shape, 30.)
+        cn[1, 1] = 100.
+        grid = RasterGrid(dem.shape, self.grid.transform)
+        result = simulate_terrain(
+            dem, grid, cn, make_rainfall_event(150., 1.), 0., recession_h=.5,
+            routing_method="diffusion_wave", max_step_s=60.,
+        )
+        self.assertGreater(result.max_depth_m[1, 1], .1)
+        self.assertGreater(result.duration_above_threshold_h[.1][1, 1], 0.)
+        self.assertEqual(tuple(result.duration_above_threshold_h), (.1,))
+        self.assertTrue(np.isfinite(result.time_to_0_1m_h[1, 1]))
+        self.assertTrue(np.isnan(result.time_to_0_1m_h[0, 0]))
+        self.assertLessEqual(result.duration_above_threshold_h[.1][1, 1], 1.5)
+
+    def test_depth_frame_count_adapts_to_event_duration(self):
+        event = make_rainfall_event(5., 48., interval_h=1.)
+        result = simulate_terrain(
+            np.zeros(self.grid.shape), self.grid, 100., event,
+            recession_h=24., routing_method="diffusion_wave", max_step_s=600.,
+            snapshot_interval_h=.25, max_saved_frames=4,
+        )
+        self.assertEqual(len(result.frame_times_h), 4)
+        self.assertGreater(result.diagnostics["effective_snapshot_interval_h"], 20.)
+        self.assertLessEqual(result.diagnostics["depth_frame_storage_mb"], .001)
+
+    def test_diffusion_wave_reduces_steps_for_fast_flow(self):
+        dem = np.tile(np.arange(7., 0., -1.) * 30., (7, 1))
+        cn = np.full(dem.shape, 30.)
+        cn[3, 3] = 100.
+        result = simulate_terrain(
+            dem, RasterGrid(dem.shape, self.grid.transform), cn,
+            make_rainfall_event(150., .5), 40., recession_h=0.,
+            routing_method="diffusion_wave", max_step_s=600.,
+        )
+        self.assertLess(result.diagnostics["numerical_step_min_s"], 600.)
+        self.assertAlmostEqual(result.diagnostics["balance_error_m3"], 0., places=6)
+
+    def test_spatial_manning_roughness_changes_cell_flow(self):
+        dem = np.tile(np.arange(7., 0., -1.) * 3., (7, 1))
+        cn = np.full(dem.shape, 30.)
+        cn[3, 3] = 100.
+        event = make_rainfall_event(150., .5)
+        uniform = simulate_terrain(
+            dem, RasterGrid(dem.shape, self.grid.transform), cn, event,
+            recession_h=0., routing_method="diffusion_wave", manning_n=.06,
+        )
+        roughness = np.full(dem.shape, .06)
+        roughness[3, 3] = .2
+        spatial = simulate_terrain(
+            dem, RasterGrid(dem.shape, self.grid.transform), cn, event,
+            recession_h=0., routing_method="diffusion_wave", roughness_n=roughness,
+        )
+        self.assertGreater(spatial.max_depth_m[3, 3], uniform.max_depth_m[3, 3])
+        self.assertGreater(spatial.diagnostics["manning_n_max"], spatial.diagnostics["manning_n_min"])
+
 
 class SpatialInputTests(unittest.TestCase):
     def setUp(self):
@@ -116,6 +230,15 @@ class SpatialInputTests(unittest.TestCase):
         self.assertEqual(metadata["soil_assumed_pct"], 25.)
         self.assertEqual(metadata["land_cover_assumed_pct"], 25.)
         np.testing.assert_array_equal(drainage, 0.)
+
+    def test_land_cover_roughness_crosswalk_uses_assumptions_for_nodata(self):
+        path = self.folder / "cover.tif"
+        write_raster(path, [[10, 30], [50, np.nan]], self.grid)
+        roughness, metadata = land_cover_roughness_grid(
+            self.grid, PhysicalInputs(land_cover_path=str(path), assumed_land_cover=30)
+        )
+        np.testing.assert_allclose(roughness, [[.10, .035], [.08, .035]])
+        self.assertFalse(metadata["calibrated"])
 
     def test_soil_diagnostics_and_dual_group_are_used(self):
         paths = []
@@ -187,6 +310,15 @@ class SpatialInputTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             load_physical_grid(self.grid, PhysicalInputs(hsg_path=str(self.folder / "absent.tif")))
 
+    def test_lfs_pointers_fail_with_a_clear_raster_error(self):
+        path = self.folder / "dem.tif"
+        path.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:deadbeef\nsize 123\n")
+        self.assertTrue(is_git_lfs_pointer(path))
+        with self.assertRaisesRegex(ValueError, "DEM is a Git LFS pointer"):
+            load_dem_grid(path)
+        with self.assertRaisesRegex(ValueError, "Git LFS pointer"):
+            load_physical_grid(self.grid, PhysicalInputs(hsg_path=str(path)))
+
 
 class PopulationCoverageTests(unittest.TestCase):
     def setUp(self):
@@ -222,6 +354,15 @@ class PopulationCoverageTests(unittest.TestCase):
             np.testing.assert_allclose(values.compressed(), self.depths[np.isfinite(self.depths)], rtol=1e-6)
             self.assertEqual(source.crs.to_epsg(), 32651)
             self.assertEqual(source.tags()["units"], "m")
+
+    def test_depression_diagnostic_export_is_not_labeled_as_flood_depth(self):
+        data = depression_depth_geotiff_bytes(self.result)
+        with MemoryFile(data) as memory, memory.open() as source:
+            values = source.read(1, masked=True)
+            expected = self.result.network.depression_capacity_m[self.result.report_mask]
+            np.testing.assert_allclose(values.compressed(), expected, atol=1e-6)
+            self.assertEqual(int(values.mask.sum()), int((~self.result.report_mask).sum()))
+            self.assertIn("Diagnostic only", source.tags()["warning"])
 
     def test_population_dot_sampling_uses_grid_depth_and_ignores_nodata(self):
         coordinates = gpd.GeoSeries([box(300000 + col * 120, 1620000 - (row + 1) * 120,

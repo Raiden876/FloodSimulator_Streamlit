@@ -146,6 +146,24 @@ class HydrologyTests(unittest.TestCase):
         np.testing.assert_allclose(one.runoff_mm, two.runoff_mm)
         self.assertTrue((two.sim_depth_m > one.sim_depth_m).all())
 
+    def test_pavement_and_unpaved_soil_use_separate_event_losses(self):
+        event = model.RainfallEvent((10., 20., 120.), (.5, 1., 1.5))
+        dry_cn = model.adjust_cn_amc(80., 20.)
+        wet_cn = model.adjust_cn_amc(80., 70.)
+        paved_fraction = [0., .4, 1.]
+        dry = model.route_runoff(event, dry_cn, paved_fraction=paved_fraction)
+        wet = model.route_runoff(event, wet_cn, paved_fraction=paved_fraction)
+        expected_paved = model.scs_runoff_mm(event.total_mm, 98.)
+        expected_unpaved = model.scs_runoff_mm(event.total_mm, dry_cn)
+        np.testing.assert_allclose(dry["runoff_mm"],
+                                   [expected_unpaved, .6 * expected_unpaved + .4 * expected_paved, expected_paved])
+        self.assertEqual(dry["runoff_mm"][-1], wet["runoff_mm"][-1])
+        self.assertGreater(wet["runoff_mm"][1], dry["runoff_mm"][1])
+        self.assertGreater(dry["incremental_runoff_mm"][0, 1], 0.)
+        np.testing.assert_allclose(dry["balance_error_mm"], 0., atol=1e-10)
+        streamed = list(model.iter_incremental_runoff_mm(event, dry_cn, paved_fraction))
+        np.testing.assert_allclose(streamed, dry["incremental_runoff_mm"][:3])
+
     def test_validation_masks_nodata_and_calculates_known_metrics(self):
         metrics = model.validation_metrics([0., .2, .3, np.nan], [0., .1, 0., 1.])
         self.assertEqual(metrics["valid_cells"], 3)
